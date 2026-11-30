@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: telegram-video-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    healthCheckPath: /
+    envVars:
+      - key: API_ID
+        sync: false
+      - key: API_HASH
+        sync: false
+      - key: BOT_TOKEN
+        sync: false
+      - key: OWNER_ID
+        sync: false
+      - key: USER_SESSION
+        sync: false
+      - key: MONGO_URL
+        sync: false
+      - key: UPI_ID
+        value: acharjee-1@ptaxis
+      - key: FREE_TOKENS
+        value: "5"
+      - key: PYTHON_VERSION
+        value: "3.12.8"

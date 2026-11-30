@@ -1,0 +1,7 @@
+.env
+db.json
+db.json.tmp
+tmp_downloads/
+*.session
+*.session-journal
+__pycache__/
