@@ -1,14 +1,5 @@
 """
-Telegram Video Downloader Bot — PRO v2
-=======================================
-- 💳 Plans: 1D ₹15 | 3D ₹30 | 20D ₹110 | 30D ₹130 | Lifetime ₹1500
-- 📱 Payment: amount ke hisaab se LIVE UPI QR (segno) — scan karte hi
-   pay app me amount + ref already bhara hua milta hai
-- 🎁 Har naye user ko sirf 5 FREE tokens — uske baad sab PAID
-- 📸 Screenshot → owner approve/reject buttons
-- 📢 Owner: /broadcast /send /design /addtoken /users /pending
-- ☁️ Render-ready: MongoDB store + keepalive
-Run:  python bot.py     |  Session login:  python bot.py --login-session
+Telegram Video Downloader Bot — PRO v3 (fixed)
 """
 
 import asyncio
@@ -21,16 +12,19 @@ import sys
 import time
 from urllib.parse import quote as urlquote
 
-from pyrogram import Client, filters, enums
+import aiohttp
+from aiohttp import web
+
+from pyrogram import Client, filters, enums, idle
 from pyrogram.errors import FloodWait, RPCError
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 try:
-    import segno          # pure-python QR — pip install segno
+    import segno
     HAS_SEGNO = True
 except ImportError:
     HAS_SEGNO = False
-    print("⚠️ segno nahi mila (pip install segno) — QR ki jagah sirf UPI ID dikhega")
+    print("⚠️ segno nahi hai — pip install segno karo (QR ke liye)")
 
 # ======================================================================
 # CONFIG
@@ -72,14 +66,13 @@ TMP = "tmp_downloads"
 os.makedirs(TMP, exist_ok=True)
 
 if not API_ID or not API_HASH or not BOT_TOKEN:
-    print("API_ID, API_HASH, BOT_TOKEN .env me daalo (README dekho)")
+    print("❌ API_ID, API_HASH, BOT_TOKEN .env me chahiye")
     sys.exit(1)
 
 # ======================================================================
-# DESIGN / BRANDING
+# DESIGN HELPERS
 # ======================================================================
 LINE = "━━━━━━━━━━━━━━━━━━━━━━━"
-BOT_NAME = "🎬  𝗩𝗜𝗗𝗘𝗢  𝗕𝗢𝗧  𝗣𝗥𝗢"
 
 
 def card(title, body):
@@ -117,7 +110,6 @@ def status_line(u):
 
 
 def paid_wall(u):
-    """Tokens khatam aur plan nahi -> styled paid wall with buttons."""
     return (card("🔒  ACCESS  LOCKED",
                  f"🎁 Aapke <b>5 free tokens</b> khatam ho gaye!\n"
                  f"Ab har video ke liye plan chahiye 👇\n\n"
@@ -127,7 +119,7 @@ def paid_wall(u):
 
 
 # ======================================================================
-# STORAGE (MongoDB > JSON fallback)
+# STORAGE (MongoDB > JSON)
 # ======================================================================
 class JsonStore:
     def __init__(self, path="db.json"):
@@ -320,7 +312,6 @@ def upi_uri(amount, ref):
 
 
 def make_qr_png(amount, ref):
-    """Amount ke hisaab se UPI QR PNG bana ke file path deta hai."""
     if not HAS_SEGNO:
         return None
     path = os.path.join(TMP, f"qr_{ref}.png")
@@ -356,46 +347,47 @@ async def get_downloader(m):
 
 
 # ======================================================================
-#  USER:  /start  (main menu)
+# USER COMMANDS
 # ======================================================================
 @bot.on_message(filters.private & filters.command("start"))
 async def cmd_start(c, m):
-    u = get_user(m.from_user.id)
-    if not u.get("registered"):
-        u["registered"] = True
-        u["name"] = m.from_user.first_name
-        if not get_owner():
-            STORE.set_setting("owner_id", m.from_user.id)
-            u["role"] = "owner"
-            save_user(u)
-            await m.reply_text("👑 <b>Aap OWNER ho!</b>\n\n"
-                               "Commands: /pending /approve /reject /broadcast\n"
-                               "/users /addtoken /design /setinvite\n\n"
-                               "Neeche normal menu 👇")
-    u = get_user(m.from_user.id)
-    invite = STORE.get_setting("invite_link")
-    inv = f"\n🔗 <b>Join:</b> {invite}" if invite else ""
-    body = (f"Premium groups/channels se <b>video download</b>, seedha aapke DM me.\n\n"
-            f"🆔 <code>{m.from_user.id}</code>\n"
-            f"{status_line(u)}{inv}\n\n"
-            f"👇 Plan chuno — UPI QR scan karo, bas!")
-    await m.reply_text(card(BOT_NAME, body),
-                       reply_markup=kb(plans_keyboard() + [
-                           [btn("📊 My Status", "status"), btn("🎁 Tokens", "tokens"),
-                            btn("❓ Help", "help")]]))
+    try:
+        u = get_user(m.from_user.id)
+        if not u.get("registered"):
+            u["registered"] = True
+            u["name"] = m.from_user.first_name
+            if not get_owner():
+                STORE.set_setting("owner_id", m.from_user.id)
+                u["role"] = "owner"
+                save_user(u)
+                await m.reply_text("👑 <b>Aap OWNER ho!</b>\n\n"
+                                   "Commands: /pending /approve /reject /broadcast\n"
+                                   "/users /addtoken /design /setinvite\n\n"
+                                   "Neeche normal menu 👇")
+        u = get_user(m.from_user.id)
+        invite = STORE.get_setting("invite_link")
+        inv = f"\n🔗 <b>Join:</b> {invite}" if invite else ""
+        body = (f"Premium groups/channels se <b>video download</b>, seedha aapke DM me.\n\n"
+                f"🆔 <code>{m.from_user.id}</code>\n"
+                f"{status_line(u)}{inv}\n\n"
+                f"👇 Plan chuno — UPI QR scan karo, bas!")
+        await m.reply_text(card("🎬  𝗩𝗜𝗗𝗘𝗢  𝗕𝗢𝗧  𝗣𝗥𝗢", body),
+                           reply_markup=kb(plans_keyboard() + [
+                               [btn("📊 My Status", "status"), btn("🎁 Tokens", "tokens"),
+                                btn("❓ Help", "help")]]))
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        await m.reply_text("Start mein error: " + str(e))
 
 
 @bot.on_message(filters.private & filters.command("help"))
 async def cmd_help(c, m):
     await m.reply_text(card("❓  KAISE KAAM KARTA HAI",
-        "1️⃣ <b>Plan lo</b> — /start → plan → QR scan → UPI pay (note me <b>Ref</b>)\n"
-        "2️⃣ <b>Screenshot bhejo</b> — owner approve karega, 2-5 min me active\n"
-        "3️⃣ <b>Video lo</b>:\n"
-        f"• <code>/dl</code> post-link — <i>https://t.me/channel/123</i>\n"
-        f"• <code>/recent</code> <i>@channel ya -100123456</i> — saari recent videos\n"
-        f"• <code>/groups</code> — list\n\n"
-        f"🎁 Shuru me <b>5 free</b>, uske baad plan zaroori.\n"
-        f"👤 Support ke liye yahi message likho — owner tak pahunch jayega."))
+        "1️⃣ Plan lo → QR scan → pay (note me <b>Ref</b>)\n"
+        "2️⃣ Screenshot bhejo → owner approve → active\n"
+        "3️⃣ <code>/dl</code> post-link ya <code>/recent</code> chat\n\n"
+        f"🎁 Shuru me <b>5 free</b>, uske baad plan zaroori."))
 
 
 @bot.on_message(filters.private & filters.command(["plans", "buy", "shop", "vip"]))
@@ -411,8 +403,7 @@ async def cmd_plans(c, m):
 async def cmd_status(c, m):
     u = get_user(m.from_user.id)
     await m.reply_text(card("📊  AAPKA STATUS",
-        f"🆔 <code>{m.from_user.id}</code>\n{status_line(u)}\n\n"
-        f"{'♾ Unlimited downloads chaloo' if u.get('plan')=='life' else ('✅ Downloads chaloo' if has_active_plan(u) else '⛔ Plan khatam — download band')}"),
+        f"🆔 <code>{m.from_user.id}</code>\n{status_line(u)}"),
         reply_markup=kb(plans_keyboard() + [[btn("🏠 Home", "menu")]]))
 
 
@@ -427,7 +418,7 @@ async def cmd_tokens(c, m):
 
 
 # ======================================================================
-#  BUTTONS
+# CALLBACK QUERIES
 # ======================================================================
 @bot.on_callback_query()
 async def on_cb(c, q):
@@ -435,69 +426,76 @@ async def on_cb(c, q):
     uid = q.from_user.id
     u = get_user(uid)
 
-    if d == "menu":
-        await q.message.edit_reply_markup(kb(plans_keyboard() +
-            [[btn("📊 My Status", "status"), btn("🎁 Tokens", "tokens"), btn("❓ Help", "help")]]))
-    elif d == "tokens":
-        await q.message.edit_text(card("🎁  TOKENS",
-            f"🎁 Bache: <b>{u.get('tokens',0)}</b> (max 5 free)\n"
-            + ("Plan le lo → unlimited 👇" if u.get("tokens", 0) <= 0 else "1 video = 1 token")),
-            reply_markup=kb(plans_keyboard() + [[btn("🏠 Home", "menu")]]))
-    elif d == "status":
-        await q.message.edit_text(card("📊  AAPKA STATUS", status_line(u)),
-                                  reply_markup=kb(plans_keyboard() + [[btn("🏠 Home", "menu")]]))
-    elif d == "help":
-        await q.message.edit_text(card("❓  HELLO",
-            "Plan lo → QR scan → pay (note me Ref) → screenshot → approve → <b>/dl link</b> 🎬"),
-            reply_markup=kb([[btn("🏠 Home", "menu")]]))
+    try:
+        if d == "menu":
+            await q.message.edit_reply_markup(kb(plans_keyboard() +
+                [[btn("📊 My Status", "status"), btn("🎁 Tokens", "tokens"), btn("❓ Help", "help")]]))
+        elif d == "tokens":
+            await q.message.edit_text(card("🎁  TOKENS",
+                f"🎁 Bache: <b>{u.get('tokens',0)}</b> (max 5 free)\n"
+                + ("Plan le lo → unlimited 👇" if u.get("tokens", 0) <= 0 else "1 video = 1 token")),
+                reply_markup=kb(plans_keyboard() + [[btn("🏠 Home", "menu")]]))
+        elif d == "status":
+            await q.message.edit_text(card("📊  AAPKA STATUS", status_line(u)),
+                                      reply_markup=kb(plans_keyboard() + [[btn("🏠 Home", "menu")]]))
+        elif d == "help":
+            await q.message.edit_text(card("❓  HELLO",
+                "Plan lo → QR scan → pay (note me Ref) → screenshot → approve → <b>/dl link</b> 🎬"),
+                reply_markup=kb([[btn("🏠 Home", "menu")]]))
 
-    elif d.startswith("buy:"):
-        pk = d.split(":", 1)[1]
-        if pk not in PLANS:
-            return await q.answer("Plan nahi mila", show_alert=True)
-        ref = gen_ref()
-        p = PLANS[pk]
-        STORE.add_pending({"ref": ref, "uid": str(uid), "uname": q.from_user.first_name or "",
-                           "plan": pk, "amount": p["price"], "status": "created",
-                           "created": now()})
-        await show_payment_card(c, q.message, ref, pk)
-        await q.answer("Order ready — QR scan karo 📲")
+        elif d.startswith("buy:"):
+            pk = d.split(":", 1)[1]
+            if pk not in PLANS:
+                return await q.answer("Plan nahi mila", show_alert=True)
+            ref = gen_ref()
+            p = PLANS[pk]
+            STORE.add_pending({"ref": ref, "uid": str(uid), "uname": q.from_user.first_name or "",
+                               "plan": pk, "amount": p["price"], "status": "created",
+                               "created": now()})
+            await show_payment_card(c, q.message, ref, pk)
+            await q.answer("Order ready — QR scan karo 📲")
 
-    elif d.startswith("ready:"):
-        ref = d.split(":", 1)[1]
-        p = STORE.get_pending(ref)
-        if not p or p["uid"] != str(uid):
-            return await q.answer("Order nahi mila", show_alert=True)
-        STORE.update_pending(ref, status="awaiting_screenshot")
-        await q.message.reply_text(
-            card("📸  FINAL STEP",
-                 f"Ab payment ka <b>screenshot</b> (photo) is chat me bhejo.\n"
-                 f"Ref: <code>{ref}</code>\n\nOwner approve karega → plan active 🎉"))
-        await q.answer()
+        elif d.startswith("ready:"):
+            ref = d.split(":", 1)[1]
+            p = STORE.get_pending(ref)
+            if not p or p["uid"] != str(uid):
+                return await q.answer("Order nahi mila", show_alert=True)
+            STORE.update_pending(ref, status="awaiting_screenshot")
+            await q.message.reply_text(
+                card("📸  FINAL STEP",
+                     f"Ab payment ka <b>screenshot</b> (photo) is chat me bhejo.\n"
+                     f"Ref: <code>{ref}</code>\n\nOwner approve karega → plan active 🎉"))
+            await q.answer()
 
-    elif d.startswith("cancel:"):
-        ref = d.split(":", 1)[1]
-        p = STORE.get_pending(ref)
-        if p and (p["uid"] == str(uid) or is_owner(uid)):
-            STORE.del_pending(ref)
-            await q.message.delete()
-            await q.message.reply_text(card("❌  CANCEL", f"Order <code>{ref}</code> cancel ho gaya."))
-        await q.answer()
+        elif d.startswith("cancel:"):
+            ref = d.split(":", 1)[1]
+            p = STORE.get_pending(ref)
+            if p and (p["uid"] == str(uid) or is_owner(uid)):
+                STORE.del_pending(ref)
+                await q.message.delete()
+                await q.message.reply_text(card("❌  CANCEL", f"Order <code>{ref}</code> cancel ho gaya."))
+            await q.answer()
 
-    elif d.startswith("ap:"):
-        if not is_owner(uid):
-            return await q.answer("Sirf owner ✅", show_alert=True)
-        await approve_payment(c, d.split(":", 1)[1])
-        await q.answer("Approved ✅")
-    elif d.startswith("rj:"):
-        if not is_owner(uid):
-            return await q.answer("Sirf owner", show_alert=True)
-        await reject_payment(c, d.split(":", 1)[1])
-        await q.answer("Rejected ❌")
+        elif d.startswith("ap:"):
+            if not is_owner(uid):
+                return await q.answer("Sirf owner ✅", show_alert=True)
+            await approve_payment(c, d.split(":", 1)[1])
+            await q.answer("Approved ✅")
+        elif d.startswith("rj:"):
+            if not is_owner(uid):
+                return await q.answer("Sirf owner", show_alert=True)
+            await reject_payment(c, d.split(":", 1)[1])
+            await q.answer("Rejected ❌")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        try:
+            await q.answer("Error: " + str(e), show_alert=True)
+        except Exception:
+            pass
 
 
 async def show_payment_card(c, msg, ref, pk):
-    """Payment QR + instructions ek sundar card me."""
     p = PLANS[pk]
     qr_path = make_qr_png(p["price"], ref)
     caption = (
@@ -521,7 +519,7 @@ async def show_payment_card(c, msg, ref, pk):
             return sent
         else:
             return await msg.reply_text(
-                caption + f"\n\n🔗 <a href='{upi_uri(p['price'], ref)}'>UPI app kholo (yahan tap karo)</a>",
+                caption + f"\n\n🔗 <a href='{upi_uri(p['price'], ref)}'>UPI app kholo</a>",
                 reply_markup=buttons, disable_web_page_preview=True)
     except RPCError as e:
         return await msg.reply_text(f"QR bhejne me dikkat: {e}\n\n" + re.sub(r"<[^>]+>", "", caption),
@@ -529,7 +527,7 @@ async def show_payment_card(c, msg, ref, pk):
 
 
 # ======================================================================
-#  PAYMENT ACTIONS
+# PAYMENT ACTIONS
 # ======================================================================
 async def approve_payment(c, ref):
     p = STORE.get_pending(ref)
@@ -562,21 +560,20 @@ async def reject_payment(c, ref):
     try:
         await c.send_message(int(p["uid"]),
             card("😔  PAYMENT  REJECTED",
-                 f"Ref: <code>{ref}</code> approve nahi hua\n"
-                 f"(Screenshot match nahi / galat amount / Ref missing)\n\n"
+                 f"Ref: <code>{ref}</code> approve nahi hua\n\n"
                  f"Dobara try karo 👇"))
     except Exception:
         pass
 
 
 # ======================================================================
-#  SCREENSHOT RECEIVER  (user photo → owner review card)
+# SCREENSHOT RECEIVER
 # ======================================================================
 @bot.on_message(filters.private & (filters.photo | filters.document))
 async def on_screenshot(c, m):
     uid = m.from_user.id
     if is_owner(uid):
-        return  # owner ki photos design ke liye hoti hain
+        return
     pend = [p for p in STORE.all_pending() if p["uid"] == str(uid)
             and p["status"] in ("created", "awaiting_screenshot")]
     if not pend:
@@ -616,7 +613,7 @@ async def on_screenshot(c, m):
 
 
 # ======================================================================
-#  DOWNLOAD  (5 free tokens → phir sirf paid)
+# DOWNLOAD (5 free tokens → phir paid)
 # ======================================================================
 async def charge(u, kind):
     if has_active_plan(u):
@@ -678,7 +675,7 @@ async def cmd_dl(c, m):
     if ok:
         await waiting.edit_text(f"✅ <b>Done!</b>  🎬")
     else:
-        u["tokens"] += 1  # fail toh token wapas
+        u["tokens"] += 1
         save_user(u)
         await waiting.edit_text("❌ Kuch galat hua — <b>token wapas</b> de diya.")
 
@@ -748,7 +745,7 @@ async def auto_link(c, m):
 
 
 # ======================================================================
-#  OWNER COMMANDS
+# OWNER COMMANDS
 # ======================================================================
 def need_owner(m):
     if not is_owner(m.from_user.id):
@@ -846,7 +843,7 @@ async def owner_setinvite(c, m):
         await m.reply_text("✅ Invite link save ho gaya.")
 
 
-# ---------- DESIGN: owner koi bhi photo/GIF/video set kare ----------
+# ---------- DESIGN ----------
 @bot.on_message(filters.command("design"))
 async def owner_design(c, m):
     if not need_owner(m):
@@ -955,11 +952,11 @@ async def reply_to_owner(c, m):
 
 
 # ======================================================================
-#  SESSION LOGIN  (mobile + OTP — ek baar local par)
+# SESSION LOGIN (mobile + OTP)
 # ======================================================================
 def print_session():
     temp = Client("login_helper", api_id=API_ID, api_hash=API_HASH)
-    temp.start()   # phone -> OTP -> (2FA) interactive
+    temp.start()
     me = temp.get_me()
     print(f"\n✅ Logged in as {me.first_name} (id {me.id})\n")
     print("Ye line .env / Render me paste karo:\n")
@@ -968,14 +965,9 @@ def print_session():
 
 
 # ======================================================================
-#  KEEPALIVE (Render)
+# KEEPALIVE (Render)
 # ======================================================================
 async def keepalive():
-    try:
-        from aiohttp import web
-    except ImportError:
-        return
-
     async def ping(r):
         html = f"<html><body style='background:#0d1b2a;color:#fff;font-family:sans-serif;text-align:center;padding-top:20%'><h1>🎬 Video Bot PRO</h1><p>✅ Running — {time.strftime('%d-%m-%Y %H:%M')}</p></body></html>"
         return web.Response(text=html, content_type="text/html")
@@ -987,11 +979,24 @@ async def keepalive():
     print(f"💓 Keepalive on :{KEEPALIVE_PORT}")
 
 
+# ======================================================================
+# MAIN
+# ======================================================================
 async def main_async():
+    print("=== BOOT: config check (values masked) ===")
+    print(f"API_ID={API_ID or '(0!)'} API_HASH={str(API_HASH)[:3]}…{str(API_HASH)[-3:] if API_HASH else ''}")
+    print(f"BOT_TOKEN={str(BOT_TOKEN)[:3]}…{str(BOT_TOKEN)[-3:] if BOT_TOKEN else ''}")
+    print(f"USER_SESSION={'set ' + str(USER_SESSION)[:3] + '…' if USER_SESSION else '(nahi)'}, "
+          f"MONGO_URL={'set' if MONGO_URL else '(nahi — JSON storage)'}")
+    print(f"OWNER_ID={get_owner()}")
+
     await keepalive()
+    print(">>> keepalive web server started, ab bot.start() ho raha hai...")
+
     await bot.start()
     me = await bot.get_me()
-    print(f"🤖 Bot online: @{me.username}")
+    print(f"🤖 Bot online: @{me.username} (id {me.id})")
+
     if user_client:
         try:
             await user_client.start()
@@ -1000,15 +1005,19 @@ async def main_async():
             try:
                 lk = await user_client.create_chat_invite_link(u.id, member_limit=None)
                 STORE.set_setting("invite_link", lk.invite_link)
+                print(f"🔗 Invite link: {lk.invite_link}")
             except Exception:
                 pass
         except Exception as e:
             print(f"⚠️ Downloader connect fail: {e}")
     else:
-        print("ℹ️ USER_SESSION nahi — sirf public. README se session login karo.")
+        print("ℹ️ USER_SESSION nahi — sirf public links chalenge.")
+
     print(f"👑 Owner: {get_owner() or '(pehla /start wala)'}")
-    while True:
-        await asyncio.sleep(3600)
+    print("✅ Bot ready — updates process ho rahe hain")
+
+    await idle()
+    await bot.stop()
 
 
 if __name__ == "__main__":
@@ -1019,3 +1028,10 @@ if __name__ == "__main__":
             asyncio.run(main_async())
         except KeyboardInterrupt:
             print("Bye 👋")
+        except Exception:
+            import traceback
+            print("💥 BOT CRASH — poora error neeche:")
+            traceback.print_exc()
+            sys.stderr.flush()
+            time.sleep(5)
+            raise
